@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#1f4d3a">
+<title>Kivikartta</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="kuvake-192.png">
+<link rel="apple-touch-icon" href="kuvake-192.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="tyyli.css">
+</head>
+<body>
+<div id="kartta" aria-label="Kartta kivistä"></div>
+
+<header>
+  <p id="laskuri" aria-live="polite">Ladataan…</p>
+  <button id="suodataNappi" type="button" aria-expanded="false" aria-controls="suodatin">Suodata</button>
+</header>
+
+<section id="suodatin" hidden aria-label="Näytettävät kivet">
+  <div id="arviot"></div>
+  <label class="rivi"><input type="checkbox" id="vainKaymattomat"><span>Vain käymättömät</span></label>
+  <p class="pieni">Katkoviiva täpän reunassa: kivi on saaressa.</p>
+</section>
+
+<p id="viesti" role="status" hidden></p>
+<div id="lataus" hidden><p id="latausTeksti"></p><progress id="palkki" max="100" value="0"></progress><button id="uudelleen" type="button" hidden>Yritä uudelleen</button></div>
+
+<button id="sijainti" type="button" aria-label="Näytä oma sijainti">
+  <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+</button>
+
+<section id="laatikko" hidden aria-label="Kiven tiedot">
+  <button id="sulje" type="button" aria-label="Sulje tiedot">×</button>
+  <h1 id="nimi" tabindex="-1"></h1>
+  <p id="tila"></p>
+  <dl id="tiedot"></dl>
+  <p id="huom"></p>
+  <div class="napit">
+    <button id="check" type="button" aria-pressed="false"></button>
+    <a id="navigoi" target="_blank" rel="noopener noreferrer">Navigoi tänne</a>
+  </div>
+  <p class="pieni">Tarkistamaton ehdokas: kivi on löydetty laseraineistosta, eikä sitä ole käyty katsomassa. Mitat ovat arvioita.</p>
+</section>
+
+<script src="leaflet.js"></script>
+<script src="sovellus.js"></script>
+</body>
+</html>
