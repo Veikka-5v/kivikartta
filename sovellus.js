@@ -3,8 +3,8 @@ const $ = id => document.getElementById(id);
 const ARVIOT = ['Paras', 'Hyvä', 'Mahdollinen', 'Matala', 'Tunnettu'];
 const KOKO = { Paras: 26, Hyvä: 23, Mahdollinen: 20, Matala: 18, Tunnettu: 20 };
 const PUOLI = { pohjoinen: 'pohjoispuoli', koillinen: 'koillispuoli', itä: 'itäpuoli', kaakko: 'kaakkoispuoli', etelä: 'eteläpuoli', lounas: 'lounaispuoli', länsi: 'länsipuoli', luode: 'luoteispuoli' };
-const CHECK = '<svg viewBox="0 0 12 12" fill="none" stroke="#0b6b25" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6.5 5 9.5 10 3"/></svg>';
-const KARTTAVARASTO = 'kivikartta-kartta-v2'; // vaihda numero, jos karttapaketit muuttuvat
+const VARIT = { Paras: '#168a34', Hyvä: '#12b8b0', Mahdollinen: '#ffcf24', Matala: '#8b9296', Tunnettu: '#2b62d9' };
+const KARTTAVARASTO = 'kivikartta-kartta-v3'; // vaihda numero, jos aineistopaketit muuttuvat
 const luku = x => x.toLocaleString('fi-FI', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const matka = m => m >= 1000 ? luku(m / 1000) + ' km' : Math.round(m) + ' m';
 
@@ -33,51 +33,58 @@ function tm35(lat, lon) {
   return { e: 500000 + .9996 * A * Y, n: .9996 * A * X };
 }
 
-let kartta, kivet = [], tapat = new Map(), valittu = null, tieto, paketit = [], tasot = [], oma = null;
+let kartta, kivet = [], nakyvat = [], valittu = null, tieto, paketit = [], pohja, tapat, oma = null;
 
 function luoKartta() {
   // Kartan koordinaatit ovat metrejä (pohjoinen, itä); tasolla 0 yksi pikseli on 16 m
   const crs = L.extend({}, L.CRS.Simple, { transformation: new L.Transformation(1 / 16, -tieto.vasen / 16, -1 / 16, tieto.yla / 16) });
   const rajat = L.latLngBounds([tieto.yla - tieto.korkeus, tieto.vasen], [tieto.yla, tieto.vasen + tieto.leveys]);
-  kartta = L.map('kartta', { crs, minZoom: -3.5, maxZoom: 6, zoomSnap: .25, zoomControl: false, maxBounds: rajat.pad(.15), attributionControl: false });
-  L.control.attribution({ prefix: false, position: 'bottomleft' }).addAttribution('Peruskartta 2025 © Maanmittauslaitos, CC BY 4.0, muokattu').addTo(kartta);
-  // Kauempaa katsottuna täpät pienenevät, jotta ne eivät peitä toisiaan.
-  const pienet = () => { const z = kartta.getZoom(), c = kartta.getContainer().classList; c.toggle('kaukana', z < 1.5 && z >= -.5); c.toggle('kaukaisin', z < -.5); };
-  kartta.on('zoomend', pienet);
+  kartta = L.map('kartta', { crs, minZoom: -3.5, maxZoom: 6, zoomSnap: 0, zoomDelta: 1, zoomControl: false, maxBounds: rajat.pad(.15), attributionControl: false, bounceAtZoomLimits: false });
+  L.control.attribution({ prefix: false, position: 'bottomleft' }).addAttribution('Maastotietokanta 2025 © Maanmittauslaitos, CC BY 4.0, muokattu').addTo(kartta);
   // Aloitus: viimeksi katsottu kohta, muuten koko alue
   let nakyma = null;
   try { nakyma = JSON.parse(localStorage.getItem('kivikartta-nakyma-v1')); } catch (e) { }
   if (nakyma && nakyma.every(Number.isFinite) && rajat.contains([nakyma[0], nakyma[1]])) kartta.setView([nakyma[0], nakyma[1]], nakyma[2]);
   else kartta.fitBounds(L.latLngBounds(kivet.map(k => [k.n, k.e])), { paddingTopLeft: [14, 70], paddingBottomRight: [14, 40] });
   kartta.on('moveend', () => { const p = kartta.getCenter(); try { localStorage.setItem('kivikartta-nakyma-v1', JSON.stringify([p.lat, p.lng, kartta.getZoom()])); } catch (e) { } });
-  pienet();
-  kartta.on('click', sulje);
+  kartta.on('click', e => { const k = lahinTappa(e.containerPoint); if (k) avaa(k); else sulje(); });
+  pohja = new Pohja({ tileSize: 256, minZoom: -4, maxZoom: 6, updateWhenIdle: false, updateWhenZooming: false, updateInterval: 60, keepBuffer: 2 }).addTo(kartta);
+  tapat = new Tapat({ padding: .3 }).addTo(kartta);
 }
 
-const Palat = L.GridLayer.extend({
-  createTile(c, valmis) {
-    const img = document.createElement('img'), p = tieto.palat[c.z + '_' + c.x + '_' + c.y];
-    img.alt = '';
-    if (!p || !paketit[p[0]]) { setTimeout(() => valmis(null, img)); return img; }
-    const url = URL.createObjectURL(paketit[p[0]].slice(p[1], p[1] + p[2], 'image/png'));
-    img.onload = () => { URL.revokeObjectURL(url); valmis(null, img); };
-    img.onerror = () => { URL.revokeObjectURL(url); img.removeAttribute('src'); valmis(new Error('karttapala'), img); };
-    img.src = url;
-    return img;
-  }
-});
-function piirraKartta() {
-  // Koko alue on mukana karkeana (tasot 0-1), kivien ympäristö tarkkana (tasot 2-4) sen päällä
-  const uudet = [new Palat({ tileSize: 500, minNativeZoom: 0, maxNativeZoom: 1, minZoom: -4, maxZoom: 6, zIndex: 1 })];
-  for (const z of [2, 3, 4]) if (tieto.tasot[z].some(i => paketit[i])) uudet.push(new Palat({ tileSize: 500, minZoom: z, maxNativeZoom: z, maxZoom: 6, zIndex: z }));
-  uudet.forEach(t => t.addTo(kartta));
-  tasot.forEach(t => t.remove());
-  tasot = uudet;
+// ---- Pohjakartta: palat piirretään taustasäikeessä näytön omalla tarkkuudella ----
+const TARKKUUS = Math.min(3, Math.max(2, Math.round((window.devicePixelRatio || 1) * 2) / 2));
+const piirtaja = new Worker('piirto.js'), odottaa = new Map();
+let palanumero = 0;
+// Valmiit palat näytetään pari kerrallaan, jotta liike ei pätki
+const valmiit = [];
+piirtaja.onmessage = ({ data }) => { if (valmiit.push(data) === 1) requestAnimationFrame(naytaValmiit); };
+function naytaValmiit() { valmiit.splice(0, 2).forEach(naytaPala); if (valmiit.length) requestAnimationFrame(naytaValmiit); }
+function naytaPala(d) {
+  const p = odottaa.get(d.id); if (!p) { if (d.kuva) d.kuva.close(); return; }
+  odottaa.delete(d.id);
+  if (d.kuva) { p.el.width = d.kuva.width; p.el.height = d.kuva.height; p.el.getContext('bitmaprenderer').transferFromImageBitmap(d.kuva); p.el.puuttuu = d.puuttuu; }
+  p.valmis(d.virhe ? new Error(d.virhe) : null);
+  // Paketti ehti saapua, kun palaa vielä piirrettiin
+  if (d.puuttuu && d.puuttuu.some(i => paketit[i])) { p.el.puuttuu = null; pyydaPala(p.el, p.c, () => { }); }
 }
+function pyydaPala(el, c, valmis) {
+  const id = ++palanumero; el.pala = id; odottaa.set(id, { el, c, valmis });
+  piirtaja.postMessage({ id, z: c.z, x: c.x, y: c.y, k: TARKKUUS });
+}
+const Pohja = L.GridLayer.extend({
+  initialize(o) {
+    L.GridLayer.prototype.initialize.call(this, o);
+    this.on('tileunload', e => { if (odottaa.delete(e.tile.pala)) piirtaja.postMessage({ peru: e.tile.pala }); });
+  },
+  createTile(c, valmis) { const el = document.createElement('canvas'); pyydaPala(el, c, v => valmis(v, el)); return el; },
+  // Kun uusi aineistopaketti saapuu, vain sitä odottaneet palat piirretään uudelleen
+  taydenna(i) { for (const n in this._tiles) { const p = this._tiles[n]; if (p.el.puuttuu && p.el.puuttuu.includes(i)) { p.el.puuttuu = null; pyydaPala(p.el, p.coords, () => { }); } } }
+});
 
 // ---- Karttapaketit: ensin puhelimen muistista, muuten verkosta ----
 async function haePaketti(i, edistyy) {
-  const osoite = 'kartta-' + i + '.bin', koko = tieto.koot[i];
+  const osoite = 'aineisto-' + i + '.bin', koko = tieto.koot[i];
   let varasto = null;
   try { varasto = await caches.open(KARTTAVARASTO); const r = await varasto.match(osoite); if (r) { const b = await r.blob(); if (b.size === koko) return { blob: b, tallessa: true }; } } catch (e) { }
   const v = await fetch(osoite, { cache: 'no-store' });
@@ -93,18 +100,18 @@ async function haePaketti(i, edistyy) {
 }
 async function lataaKartta() {
   const yht = tieto.koot.reduce((a, b) => a + b, 0), mt = x => Math.round(x / 1e6);
-  let pohja = 0, kaikki = true, verkosta = false;
+  let ladattu = 0, kaikki = true, verkosta = false;
   $('uudelleen').hidden = true;
   try {
     for (let i = 0; i < tieto.koot.length; i++) {
       if (!paketit[i]) {
         const r = await haePaketti(i, n => {
-          verkosta = true; $('lataus').hidden = false; $('palkki').value = 100 * (pohja + n) / yht;
-          $('latausTeksti').textContent = 'Ladataan karttaa puhelimeen: ' + mt(pohja + n) + ' / ' + mt(yht) + ' Mt';
+          verkosta = true; $('lataus').hidden = false; $('palkki').value = 100 * (ladattu + n) / yht;
+          $('latausTeksti').textContent = 'Ladataan karttaa puhelimeen: ' + mt(ladattu + n) + ' / ' + mt(yht) + ' Mt';
         });
-        paketit[i] = r.blob; kaikki = kaikki && r.tallessa; piirraKartta();
+        paketit[i] = r.blob; kaikki = kaikki && r.tallessa; piirtaja.postMessage({ i, paketti: r.blob }); pohja.taydenna(i);
       }
-      pohja += tieto.koot[i];
+      ladattu += tieto.koot[i];
     }
     $('lataus').hidden = true;
     if (verkosta) viesti(kaikki ? 'Kartta on tallessa. Se toimii nyt myös ilman verkkoa.' : 'Kartta näkyy, mutta se ei mahtunut puhelimen muistiin. Se vaatii verkon myös seuraavalla kerralla.');
@@ -114,26 +121,51 @@ async function lataaKartta() {
   }
 }
 
-// ---- Täpät ----
-function kuvake(k) {
-  const s = KOKO[k.arvio], el = document.createElement('div');
-  el.innerHTML = '<b class="' + k.arvio + '" style="width:' + s + 'px;height:' + s + 'px">' + (kaynnit[k.id] ? '<em>' + CHECK + '</em>' : '') + '</b>';
-  return L.divIcon({ className: 'tappa' + (k.saari ? ' saari' : '') + (k === valittu ? ' valittu' : ''), html: el.innerHTML, iconSize: [44, 44], iconAnchor: [22, 22] });
+// ---- Täpät: kaikki yhdellä piirtopinnalla, joka liikkuu kartan mukana ----
+const koko = (k, z) => KOKO[k.arvio] / 2 * (z >= 1.5 ? 1 : z >= -.5 ? .68 : .42);
+const Tapat = L.Renderer.extend({
+  _initContainer() { this._container = document.createElement('canvas'); this._container.style.pointerEvents = 'none'; },
+  _destroyContainer() { this._container.remove(); },
+  onAdd(m) { L.Renderer.prototype.onAdd.call(this, m); m.on('move', this._tarkista, this); },
+  onRemove(m) { m.off('move', this._tarkista, this); L.Renderer.prototype.onRemove.call(this, m); },
+  // Pitkässä vedossa piirretään uudelleen vasta, kun pinnan reuna tulisi näkyviin
+  _tarkista() { const m = this._map, a = m.containerPointToLayerPoint([0, 0]); if (!m._animatingZoom && m.getZoom() === this._zoom && !this._bounds.contains(L.bounds(a, a.add(m.getSize())))) this._update(); },
+  _update() {
+    if (this._map._animatingZoom && this._bounds) return;
+    L.Renderer.prototype._update.call(this);
+    const c = this._container, b = this._bounds, s = b.getSize(), k = Math.min(3, window.devicePixelRatio || 1), W = Math.round(s.x * k), H = Math.round(s.y * k);
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; c.style.width = s.x + 'px'; c.style.height = s.y + 'px'; }
+    L.DomUtil.setPosition(c, b.min);
+    const g = c.getContext('2d'), z = this._map.getZoom();
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); g.setTransform(k, 0, 0, k, -b.min.x * k, -b.min.y * k);
+    for (const q of nakyvat) { const p = this._map.latLngToLayerPoint([q.n, q.e]); if (p.x > b.min.x - 30 && p.y > b.min.y - 30 && p.x < b.max.x + 30 && p.y < b.max.y + 30) piirraTappa(g, p.x, p.y, q, koko(q, z)); }
+  }
+});
+function piirraTappa(g, x, y, k, r) {
+  const ympyra = (s, vari) => { g.beginPath(); g.arc(x, y, s, 0, 7); g.fillStyle = vari; g.fill(); }, reuna = Math.max(1.2, r * .2);
+  if (k === valittu) ympyra(r + 5, '#d81b60');
+  ympyra(r + 1.3, k.saari ? '#fff' : '#111');
+  if (!k.saari) ympyra(r, '#fff');
+  ympyra(r - reuna, VARIT[k.arvio]);
+  if (k.saari) { g.beginPath(); g.arc(x, y, r - reuna / 2, 0, 7); g.setLineDash([r * .42, r * .3]); g.lineWidth = reuna; g.strokeStyle = '#111'; g.stroke(); g.setLineDash([]); }
+  if (kaynnit[k.id]) {
+    const s = Math.max(5, r * .75), a = x + r * .85, b = y - r * .85;
+    g.beginPath(); g.arc(a, b, s, 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 1.3; g.strokeStyle = '#111'; g.stroke();
+    g.beginPath(); g.moveTo(a - s * .5, b + s * .05); g.lineTo(a - s * .1, b + s * .45); g.lineTo(a + s * .52, b - s * .4); g.lineWidth = s * .3; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#0b6b25'; g.stroke(); g.lineCap = 'butt';
+  }
 }
-function paivitaTappa(k) {
-  const m = tapat.get(k.id), nimi = k.nimi + ' ' + k.id + ', ' + k.arvio + (kaynnit[k.id] ? ', käyty' : '');
-  m.setIcon(kuvake(k)); m.setZIndexOffset(k === valittu ? 10000 : (ARVIOT.length - ARVIOT.indexOf(k.arvio)) * 100);
-  const el = m.getElement(); if (el) { el.setAttribute('aria-label', nimi); el.setAttribute('role', 'button'); }
+function lahinTappa(p) {
+  let paras = null, d = 26;
+  for (const k of nakyvat) { const q = kartta.latLngToContainerPoint([k.n, k.e]), m = Math.hypot(q.x - p.x, q.y - p.y); if (m <= d) { d = m; paras = k; } }
+  return paras;
 }
 function suodata() {
   const n = new Set([...document.querySelectorAll('#arviot input:checked')].map(i => i.value)), vain = $('vainKaymattomat').checked;
-  let nakyvissa = 0;
-  for (const k of kivet) {
-    const m = tapat.get(k.id), nayta = k === valittu || (n.has(k.arvio) && !(vain && kaynnit[k.id]));
-    if (nayta) { nakyvissa++; if (!kartta.hasLayer(m)) { m.addTo(kartta); paivitaTappa(k); } } else m.remove();
-  }
+  // Parhaat piirretään viimeisinä eli päällimmäisiksi, valittu aivan ylimmäksi
+  nakyvat = kivet.filter(k => k === valittu || (n.has(k.arvio) && !(vain && kaynnit[k.id]))).sort((a, b) => (a === valittu) - (b === valittu) || ARVIOT.indexOf(b.arvio) - ARVIOT.indexOf(a.arvio));
+  tapat._update();
   $('laskuri').textContent = 'Käyty ' + kivet.filter(k => kaynnit[k.id]).length + ' / ' + kivet.length;
-  $('suodataNappi').textContent = nakyvissa < kivet.length ? 'Suodata (' + nakyvissa + ')' : 'Suodata';
+  $('suodataNappi').textContent = nakyvat.length < kivet.length ? 'Suodata (' + nakyvat.length + ')' : 'Suodata';
 }
 
 // ---- Laatikko ----
@@ -158,9 +190,7 @@ function naytaTiedot() {
   $('navigoi').href = 'https://www.google.com/maps/dir/?api=1&destination=' + k.lat + ',' + k.lon;
 }
 function avaa(k) {
-  const ed = valittu; valittu = k;
-  if (ed && ed !== k) paivitaTappa(ed);
-  paivitaTappa(k); suodata(); naytaTiedot();
+  valittu = k; suodata(); naytaTiedot();
   $('suodatin').hidden = true; $('suodataNappi').setAttribute('aria-expanded', 'false');
   $('laatikko').hidden = false; $('laatikko').scrollTop = 0; $('nimi').focus({ preventScroll: true });
   // Siirrä täppä laatikon yläpuolelle, jos se jäisi piiloon
@@ -170,14 +200,14 @@ function avaa(k) {
 function sulje() {
   $('suodatin').hidden = true; $('suodataNappi').setAttribute('aria-expanded', 'false');
   if (!valittu) return;
-  const k = valittu; valittu = null; $('laatikko').hidden = true; paivitaTappa(k); suodata();
+  valittu = null; $('laatikko').hidden = true; suodata();
 }
 $('check').onclick = () => {
   const k = valittu, uudet = { ...kaynnit };
   if (uudet[k.id]) delete uudet[k.id]; else uudet[k.id] = tanaan();
   if (!tallenna(uudet)) return;
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
-  paivitaTappa(k); suodata(); naytaTiedot();
+  suodata(); naytaTiedot();
 };
 $('sulje').onclick = sulje;
 $('suodataNappi').onclick = () => { const auki = $('suodatin').hidden; sulje(); $('suodatin').hidden = !auki; $('suodataNappi').setAttribute('aria-expanded', String(auki)); };
@@ -216,14 +246,17 @@ function keskitaOmaan() {
 // ---- Käynnistys ----
 (async () => {
   try {
-    const [a, b] = await Promise.all(['kivet.json', 'kartta.json'].map(async f => { const r = await fetch(f); if (!r.ok) throw new Error(f); return r.json(); }));
+    const [a, b] = await Promise.all(['kivet.json', 'aineisto.json'].map(async f => { const r = await fetch(f); if (!r.ok) throw new Error(f); return r.json(); }));
     kivet = a; tieto = b;
   } catch (e) { $('laskuri').textContent = 'Tietoja ei saatu. Avaa sivu kerran verkossa.'; return; }
+  if (!window.OffscreenCanvas || !window.DecompressionStream) { $('laskuri').textContent = 'Selain on liian vanha. Päivitä se ja avaa sivu uudelleen.'; return; }
+  piirtaja.postMessage({ tieto: { ruudut: tieto.ruudut, tekstit: tieto.tekstit } });
   luoKartta();
-  for (const k of kivet) { const m = L.marker([k.n, k.e], { icon: kuvake(k), keyboard: true, alt: '' }).on('click', () => avaa(k)); tapat.set(k.id, m); }
   $('arviot').innerHTML = ARVIOT.map(a => '<label class="rivi"><input type="checkbox" checked value="' + a + '"><i class="' + a + '"></i><span>' + a + ' (' + kivet.filter(k => k.arvio === a).length + ')</span></label>').join('');
   $('suodatin').addEventListener('change', suodata);
   suodata();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  // Poista edellisten versioiden kartat puhelimen muistista
+  if (window.caches) caches.keys().then(l => l.filter(k => k.startsWith('kivikartta-kartta-') && k !== KARTTAVARASTO).forEach(k => caches.delete(k))).catch(() => { });
   lataaKartta();
 })();
